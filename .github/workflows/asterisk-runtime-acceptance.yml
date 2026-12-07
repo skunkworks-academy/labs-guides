@@ -36,6 +36,7 @@ jobs:
         run: |
           bash -n scripts/build-ast-102-runtime.sh
           python3 -m py_compile scripts/test-ast-102-runtime.py
+          python3 scripts/test-ast-102-runtime.py --listener-self-test
           bash scripts/test-ast-102-config.sh
       - name: Verify exact upstream release and build
         env:
