@@ -1,221 +1,143 @@
-﻿# AST-101: Asterisk PBX Foundations Lab
+# AST-101: Asterisk PBX Foundations Lab
 
 ## Lab status
 
-**Status:** Available  
-**Level:** Beginner  
-**Duration:** 90 minutes  
-**Track:** VoIP & PBX  
-**Access mode:** Guided lab  
-**Provider:** Skunkworks Academy  
+| Attribute | Value |
+|---|---|
+| Status | Available as guided design exercise; live calls not required |
+| Level | Beginner |
+| Duration | 90 minutes |
+| Track | VoIP & PBX |
+| Provider | Skunkworks Academy |
 
 ## Lab purpose
 
-This lab introduces learners to the core operational concepts of an Asterisk PBX environment. Learners will explore the purpose of a PBX, inspect a basic Asterisk-style configuration model, define simple extensions, and validate expected call-flow logic.
-
-This is designed as the first hands-on lab in the Skunkworks Academy VoIP and PBX learning path.
+Model a small internal PBX before deploying it. This independent assessment evaluates design and interpretation, not installation or live call execution. AST-102 supplies the subsequent live runtime.
 
 ## Learning objectives
 
-By the end of this lab, the learner should be able to:
-
-1. Explain the role of Asterisk in a VoIP/PBX environment.
-2. Identify the purpose of extensions, dial plans and SIP endpoints.
-3. Read a simple PBX configuration structure.
-4. Create a basic extension plan.
-5. Validate expected call-routing behaviour.
-6. Capture technical evidence for instructor review.
+1. Explain how a PBX routes internal calls.
+2. Distinguish dialled extensions, PJSIP endpoints, authentication objects and addresses of record (AoRs).
+3. Interpret a dial-plan context, priorities and Dial applications.
+4. Define and reason about positive and negative test cases.
+5. Submit technical evidence and identify isolation risks.
 
 ## Scenario
 
-Skunkworks Academy is preparing a small internal PBX system for a training team. The system needs three internal extensions:
+| User | Extension | PJSIP endpoint / registration username | Purpose |
+|---|---:|---:|---|
+| Reception | 1000 | 1000 | Internal reception |
+| Instructor Desk | 1001 | 1001 | Instructor support |
+| Lab Support | 1002 | 1002 | Learner support |
 
-| User | Extension | Purpose |
-|---|---:|---|
-| Reception | 1000 | Main inbound contact point |
-| Instructor Desk | 1001 | Instructor support |
-| Lab Support | 1002 | Learner support during practical sessions |
+The numeric endpoint identifiers are a deliberate naming convention shared with AST-102, not a requirement that every extension must equal an endpoint name.
 
-Your task is to model the extension plan, define basic call-routing logic, and document how the PBX should route calls between these users.
+## Prerequisites and environment
 
-## Prerequisites
-
-Learners should have basic familiarity with:
-
-- IP networking fundamentals
-- Linux command-line basics
-- Text-file editing
-- VoIP terminology such as SIP, endpoint, extension and dial plan
-
-## Lab environment
-
-The first version of this lab may be completed as a guided design and configuration-reading lab. Later versions can be connected to a live Asterisk VM, container or browser terminal.
-
-Recommended future runtime targets:
-
-- Ubuntu Server VM
-- Asterisk installed from package repository
-- Browser SSH or Guacamole session
-- Isolated learner network
-- Disposable lab credentials
+Basic IP networking, Linux CLI and text editing. A Markdown editor or accessible text document is sufficient. No PBX, SIP trunk, public network, credentials or live calls are necessary. No runtime or registration is implied by the sample dial plan.
 
 ## Estimated timing
 
-| Section | Time |
+| Section | Minutes |
 |---|---:|
-| Orientation | 10 min |
-| PBX concepts | 10 min |
-| Extension design | 15 min |
-| Dial-plan logic | 25 min |
-| Validation | 15 min |
-| Evidence submission | 15 min |
+| Orientation | 10 |
+| PBX concepts | 10 |
+| Extension design | 15 |
+| Dial-plan logic | 25 |
+| Validation | 15 |
+| Evidence submission | 15 |
+| Total | 90 |
 
-## Task 1: Understand the PBX requirement
+## Task 1: Understand the requirement
 
-Read the scenario and answer:
-
-1. What problem is the PBX solving?
-2. Why do internal users need short extension numbers?
-3. What is the difference between a user, an endpoint and an extension?
-4. Why should lab support have a dedicated extension?
-
-### Expected outcome
-
-The learner can explain that the PBX provides internal call routing and helps separate user identity, endpoint registration and dial-plan logic.
+Explain what problem the PBX solves, why short numbers are useful, how a user differs from an endpoint and extension, and why Lab Support needs its own route.
 
 ## Task 2: Create the extension inventory
 
-Create a table in your lab notes with the following fields:
-
-| Field | Description |
-|---|---|
-| Extension | Internal number |
-| Display name | Human-readable user name |
-| Department | Function or team |
-| Call purpose | Why the extension exists |
-| Priority | Normal, support or critical |
-
-Use this extension inventory:
+Use the scenario to create the following inventory in your evidence:
 
 | Extension | Display name | Department | Call purpose | Priority |
 |---:|---|---|---|---|
-| 1000 | Reception | Front Desk | Main internal contact point | Critical |
+| 1000 | Reception | Front Desk | Internal contact | Critical |
 | 1001 | Instructor Desk | Training | Instructor support | Normal |
-| 1002 | Lab Support | Technical Support | Learner lab support | Support |
-
-### Expected outcome
-
-The learner has a simple extension register that can later be translated into Asterisk endpoint and dial-plan configuration.
+| 1002 | Lab Support | Technical Support | Learner support | Support |
 
 ## Task 3: Define dial-plan behaviour
 
-Create a simple call-routing rule set:
+~~~text
+Caller dials extension -> PBX evaluates context -> PBX selects route
+-> endpoint rings if reachable -> call is answered or times out
+~~~
 
-```text
-When a user dials 1000, route the call to Reception.
-When a user dials 1001, route the call to Instructor Desk.
-When a user dials 1002, route the call to Lab Support.
-When a user dials an unknown extension, reject the call or play an invalid-extension message.
+Explain how exact routes take precedence over a four-digit fallback and what happens when a destination has no registered contact.
 
-Then write the expected call flow in this format:
+## Task 4: Draft sample configuration logic
 
-Caller dials extension -> PBX checks dial plan -> PBX routes to endpoint -> Endpoint rings -> Call is answered or times out
-Expected outcome
-
-The learner understands that Asterisk uses dial-plan logic to decide what happens after a number is dialled.
-
-Task 4: Draft sample configuration logic
-
-Use the structure below as a conceptual model.
-
+~~~ini
 [internal]
-exten => 1000,1,Dial(PJSIP/reception,20)
-exten => 1001,1,Dial(PJSIP/instructor-desk,20)
-exten => 1002,1,Dial(PJSIP/lab-support,20)
-exten => _X.,1,Playback(invalid)
-exten => _X.,2,Hangup()
+exten => 1000,1,Dial(PJSIP/1000,20)
+ same => n,Hangup()
+exten => 1001,1,Dial(PJSIP/1001,20)
+ same => n,Hangup()
+exten => 1002,1,Dial(PJSIP/1002,20)
+ same => n,Hangup()
+exten => _XXXX,1,Hangup(1)
+~~~
 
-Answer these questions:
+This is a dial-plan excerpt only. The referenced endpoints must be configured and authenticated in the live lab. Hangup explicitly terminates routes; the fallback rejects unassigned four-digit numbers without forwarding to a trunk. Numbers of other lengths without a match are rejected by Asterisk.
 
-What does exten => 1000 represent?
-What does Dial(PJSIP/reception,20) attempt to do?
-Why is there a rule for unknown extensions?
-What could happen if invalid dialled numbers are not handled?
-Expected outcome
+Explain the context, extension, priority, PJSIP channel, 20-second ring timeout, explicit Hangup, and fallback.
 
-The learner can interpret the basic shape of an Asterisk dial-plan entry.
+## Task 5: Validate expected routing
 
-Task 5: Validate expected routing
+Complete a design trace. Record the rule used, predicted outcome and whether it matches the scenario. Do not report a prediction as an observed call.
 
-Complete this validation table:
+| Test | Dialled number | Expected result | Design trace / verdict |
+|---|---:|---|---|
+| 1 | 1000 | Reception rings if registered | |
+| 2 | 1001 | Instructor Desk rings if registered | |
+| 3 | 1002 | Lab Support rings if registered | |
+| 4 | 9999 | Four-digit fallback rejects call | |
+| 5 | 12345 | No configured route | |
 
-TestDialled numberExpected resultPass/Fail
-11000Reception rings
-21001Instructor Desk rings
-31002Lab Support rings
-49999Invalid extension handling occurs
-Expected outcome
+## Evidence submission
 
-The learner can validate the design using expected outcomes before working with a live PBX.
+Submit the completed [evidence template](evidence-template.md): extension inventory, conceptual call flow, interpreted dial-plan excerpt, five design traces and a risk reflection. Use synthetic identifiers only, never credentials or real customer data.
 
-Task 6: Evidence submission
+## Instructor review rubric
 
-Submit the following evidence:
+| Criterion | Points | Evidence for full credit |
+|---|---:|---|
+| Extension inventory accuracy | 20 | All three unique numbers, identities and purposes correctly mapped |
+| Dial-plan understanding | 30 | Context, exact match, PJSIP target, priority, timeout and termination accurately explained |
+| Validation quality | 25 | Five accurate, reasoned design traces; explicitly labelled predictions |
+| Operational awareness | 15 | Explains at least one material risk and an appropriate isolation control |
+| Presentation and clarity | 10 | Complete, legible, individually attributable evidence |
+| Total | 100 | |
 
-Completed extension inventory.
-Written call-flow explanation.
-Sample dial-plan logic.
-Completed validation table.
-Short reflection: "What is the most important operational risk in a PBX lab environment?"
-Instructor review rubric
-CriteriaWeightEvidence
-Extension inventory accuracy20%Correct extension table
-Dial-plan understanding30%Correct interpretation of routing logic
-Validation quality25%Completed validation table
-Operational awareness15%Risk reflection
-Presentation and clarity10%Clear, readable submission
-Stretch challenge
+For each criterion award full points if complete and correct, half points if materially incomplete but demonstrates the concept, zero if absent or incorrect. Suggested pass threshold: 75/100; instructor confirms against Academy policy. Reassess failed criteria independently. No points for invented runtime evidence. See [instructor notes](instructor-notes.md).
 
-Add a fourth extension:
+## Optional practice
 
-UserExtension
-Security Desk1003
+Add hypothetical extension 1003 for Security Desk, revise the mapping and trace. Optional and ungraded; not a cumulative assessment.
 
-Then update:
+## Cleanup
 
-Extension inventory
-Dial-plan logic
-Validation table
-Cleanup
+Close the design exercise. No live infrastructure was created.
 
-For this guided version, no live infrastructure cleanup is required.
+## Submission format
 
-For future live-lab versions, learners must:
+Markdown, accessible PDF, or approved private LMS evidence upload. Suggested filename: AST-101-evidence-learner-id.md. Do not post learner information to a public GitHub issue.
 
-Log out of the PBX server.
-Stop any test softphones.
-Remove temporary credentials.
-Confirm the lab instance is reset or destroyed.
-Submission format
+## Badge mapping
 
-Submit your evidence as one of the following:
+Asterisk PBX Foundations (Academy internal learning achievement; no claim of vendor certification).
 
-Markdown file
-PDF export
-GitHub issue comment
-Portal evidence upload, once enabled
+## Next lab
 
-Recommended filename:
+[AST-102: Installing and Configuring Asterisk](../AST-102/README.md) — separate assessment using a fresh, isolated VM and supplied starting materials. Draft until runtime acceptance.
 
-AST-101-evidence-learner-name.md
-Badge mapping
+## References
 
-Successful completion maps to:
-
-Asterisk PBX Foundations
-Next lab
-
-Recommended next lab:
-
-AST-102: Installing and Configuring Asterisk
-
+- [PJSIP configuration sections](https://docs.asterisk.org/Configuration/Channel-Drivers/SIP/Configuring-res_pjsip/PJSIP-Configuration-Sections-and-Relationships/)
+- [Dial-plan pattern matching](https://docs.asterisk.org/Configuration/Dialplan/Pattern-Matching/)
