@@ -83,10 +83,11 @@ From the checked-out AST-102 guide directory, substitute the assigned private PB
 ~~~bash
 ip -br -4 addr
 # Generate into a NEW private directory; does not modify system config.
-bash generate-config.sh 10.77.102.10 ./generated-local
+out="$(mktemp -d)/config"
+bash generate-config.sh 10.77.102.10 "$out"
 # Review the config locally; never copy passwords into evidence.
 for f in pjsip.conf extensions.conf rtp.conf http.conf manager.conf ari.conf modules.conf; do
-  sudo install -o root -g asterisk -m 0640 "generated-local/$f" "/etc/asterisk/$f"
+  sudo install -o root -g asterisk -m 0640 "$out/$f" "/etc/asterisk/$f"
 done
 ~~~
 
@@ -123,7 +124,7 @@ Check that the expected module, transport, three endpoints and internal routes e
 
 ## Task 4 — Register and test
 
-Configure the three instructor-approved softphone profiles with the assigned PBX IP, UDP 5060, each numeric username/auth username, and its matching locally generated password from softphone-credentials.tsv. Disable STUN, TURN, external account provisioning and external proxies; use G.711 mu-law. Do not paste credentials into the CLI log or submit the TSV.
+Configure the three instructor-approved softphone profiles with the assigned PBX IP, UDP 5060, each numeric username/auth username, and its matching locally generated password from the private output directory's softphone-credentials.tsv. Disable STUN, TURN, external account provisioning and external proxies; use G.711 mu-law. Do not paste credentials into the CLI log or submit the TSV.
 
 ~~~bash
 sudo -u asterisk /usr/sbin/asterisk -rx 'pjsip show contacts'
