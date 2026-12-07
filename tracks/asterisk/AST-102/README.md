@@ -91,7 +91,7 @@ for f in pjsip.conf extensions.conf rtp.conf http.conf manager.conf ari.conf mod
 done
 ~~~
 
-The generator defines one private UDP transport and three endpoint/auth/AoR objects, with digest authentication, one contact per AoR, ulaw and direct_media=no. The endpoint and AoR deliberately share a numeric section name but have different object types. Each endpoint references its own auth object, with a unique generated password. No outbound registration or trunk is created. The dial plan has explicit internal routes, a 20-second Dial timeout, status logging and an unassigned four-digit rejection. The management interfaces are disabled. Inspect the files and explain the mapping before startup.
+The generator defines one private UDP transport and three endpoint/auth/AoR objects, with digest authentication, one contact per AoR, ulaw and direct_media=no. The endpoint and AoR deliberately share a numeric section name but have different object types. Each endpoint references its own auth object, with a unique generated password. No outbound registration or trunk is created. The dial plan has explicit internal routes, a 20-second Dial timeout, status logging and an unassigned four-digit rejection. The management interfaces are disabled. The generated module configuration also excludes DUNDi distributed dialling, HEP capture and external STUN monitoring. At idle, the only permitted IP socket listener is the explicitly configured private SIP UDP 5060 binding; investigate and remove unexpected listeners rather than opening additional ports. Active RTP/RTCP media is confined to the assigned lab media range and network boundary. Inspect the files and explain the mapping before startup.
 
 ~~~ini
 ; Dial-plan illustration (complete config produced by generator)
