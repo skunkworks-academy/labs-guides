@@ -113,7 +113,7 @@ defaultlanguage = en
                                  stdout=log, stderr=sp.STDOUT, start_new_session=True)
         eventually(lambda: self.proc.poll() is None and "Asterisk " in self.cli("core show version", False),
                    "PBX/client startup failed")
-        eventually(lambda: "chan_pjsip.so" in self.cli("module show like chan_pjsip.so", False),
+        eventually(lambda: bool(re.search(r"(?m)^\s*chan_pjsip\.so\s+.*\bRunning\b", self.cli("module show like chan_pjsip.so", False))),
                    "PJSIP module unavailable")
         # No root daemon: verify the namespace's only Asterisk process identity.
         pids = run("ip", "netns", "pids", self.ns).stdout.split()
@@ -192,6 +192,12 @@ retry_interval=5
 max_retries=2
 auth_rejection_permanent=yes
 """
+
+def client_dialplan(client, noanswer=False):
+    text = CLIENT_DIALPLAN.replace("mixed.wav", str(client.root / "spool/monitor/mixed.wav")).replace("rx.wav", str(client.root / "spool/monitor/rx.wav"))
+    if noanswer:
+        text = text.replace("same => n,Answer()\n same => n,Echo()", "same => n,Wait(25)")
+    return text
 
 def make_tone(path):
     # Synthetic 440 Hz, 6-second signal; no personal speech.
@@ -305,7 +311,7 @@ def main():
             clients[ext] = client
             for name in ("http.conf", "manager.conf", "ari.conf", "modules.conf"):
                 client.write(name, (generated/name).read_text())
-            client.write("extensions.conf", CLIENT_DIALPLAN)
+            client.write("extensions.conf", client_dialplan(client))
             client.write("rtp.conf", f"[general]\nrtpstart={11000+200*i}\nrtpend={11100+200*i}\n")
             make_tone(client.root / "data/sounds/lab-tone.wav")
             start_client(ext, credentials[ext])
@@ -328,7 +334,7 @@ def main():
             caller.cli(f"channel originate PJSIP/{dest}@pbx extension s@send")
             if expected == "tone":
                 eventually(lambda: returned_tone(rx), "No received 440 Hz audio on "+src+" to "+dest, 45)
-                require("Echo(" in clients[receiver].log_text()[before_receiver:],
+                require(re.search(r"Executing \["+receiver+r"@incoming:\d+\] Echo\(", clients[receiver].log_text()[before_receiver:]),
                         "Expected destination did not execute Echo")
             else:
                 eventually(lambda: re.search(expected, server.log_text()[before_server:], re.I),
@@ -356,10 +362,10 @@ def main():
         eventually(lambda: contact("1002"), "T7 correct credential restoration failed")
         print("PASS T7: wrong password rejected; valid registration restored", flush=True)
         receiver = clients["1001"]
-        receiver.write("extensions.conf", CLIENT_DIALPLAN.replace("same => n,Answer()\n same => n,Echo()", "same => n,Wait(25)"))
+        receiver.write("extensions.conf", client_dialplan(receiver, noanswer=True))
         receiver.cli("dialplan reload")
         call("1000", "1001", r"AST102 status: NOANSWER")
-        receiver.write("extensions.conf", CLIENT_DIALPLAN)
+        receiver.write("extensions.conf", client_dialplan(receiver))
         receiver.cli("dialplan reload")
         print("PASS T8: no-answer timeout; no connected media", flush=True)
 
