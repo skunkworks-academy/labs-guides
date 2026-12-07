@@ -4,6 +4,7 @@ No real SIP provider, public address, packet capture, uploaded audio or credenti
 Requires the exact upstream build already installed on a disposable hosted runner.
 """
 import csv
+import ipaddress
 import math
 import os
 import pathlib
@@ -58,6 +59,67 @@ def eventually(predicate, message, timeout=30):
             return
         time.sleep(0.5)
     raise RuntimeError(message)
+
+def assert_startup_listeners(output, expected_ips, report=True):
+    """Fail closed on any idle listener except the configured private SIP bindings."""
+    expected = set(expected_ips)
+    seen = set()
+    unexpected = []
+    for line in output.splitlines():
+        if not line.strip():
+            continue
+        fields = line.split()
+        if len(fields) < 6:
+            unexpected.append("unparseable socket row")
+            continue
+        protocol, state = fields[:2]
+        endpoint = fields[4]
+        address, sep, port_text = endpoint.rpartition(":")
+        address = address.strip("[]")
+        if not sep or not port_text.isascii() or not port_text.isdecimal():
+            unexpected.append("unparseable local endpoint")
+            continue
+        port = int(port_text)
+        if protocol == "udp" and state == "UNCONN" and address in expected and port == 5060:
+            seen.add(address)
+            continue
+        # Report only protocol, address class and numeric local port. No raw output,
+        # process metadata, remote addresses, call details, or credentials.
+        try:
+            ip = ipaddress.ip_address(address)
+            scope = ("wildcard" if ip.is_unspecified else "loopback" if ip.is_loopback
+                     else "ipv6" if ip.version == 6 else "other-ipv4")
+        except ValueError:
+            scope = "wildcard" if address == "*" else "unclassified"
+        proto = protocol if protocol in ("udp", "tcp") else "other"
+        unexpected.append(f"{proto}/{scope}/{port}")
+    if report:
+        print("IDLE LISTENERS: expected SIP bindings observed="
+              f"{len(seen)}/{len(expected)}; unexpected="
+              f"{', '.join(unexpected) or 'none'}", flush=True)
+    require(not unexpected, "Unexpected PBX listener(s): " + ", ".join(unexpected))
+    require(seen == expected, "Private SIP transport missing")
+
+def listener_self_test():
+    ip = "10.77.102.10"
+    valid = f"udp UNCONN 0 0 {ip}:5060 0.0.0.0:*"
+    assert_startup_listeners(valid, {ip}, False)
+    cases = {
+        "DUNDi wildcard": valid + "\nudp UNCONN 0 0 0.0.0.0:4520 0.0.0.0:*",
+        "wildcard SIP": "udp UNCONN 0 0 0.0.0.0:5060 0.0.0.0:*",
+        "TCP SIP": valid + f"\ntcp LISTEN 0 128 {ip}:5060 0.0.0.0:*",
+        "IPv6": valid + "\nudp UNCONN 0 0 [::]:5060 [::]:*",
+        "extra UDP port": valid + f"\nudp UNCONN 0 0 {ip}:10000 0.0.0.0:*",
+        "malformed": valid + "\ninvalid socket record",
+        "missing": "",
+    }
+    for name, output in cases.items():
+        try:
+            assert_startup_listeners(output, {ip}, False)
+        except RuntimeError:
+            continue
+        raise RuntimeError("Listener regression test incorrectly accepted " + name)
+    print("PASS: idle listener policy regression (1 allowed, 7 rejected cases)")
 
 def namespace_cmd(ns, *args):
     return ("ip", "netns", "exec", ns, "runuser", "-u", USER, "--", *args)
@@ -339,12 +401,14 @@ def main():
         for f in CONFIG_FILES:
             server.write(f, (generated / f).read_text())
         server.start()
-        listeners = run("ip", "netns", "exec", PBX_NS, "ss", "-H", "-lntu").stdout.splitlines()
-        require(any(PBX_IP+":5060" in line and line.startswith("udp") for line in listeners),
-                "Private SIP transport missing")
-        require(all(line.split()[4] == PBX_IP+":5060" and line.startswith("udp")
-                    for line in listeners if line.strip()),
-                "Unexpected PBX listener (raw listener details withheld)")
+        # Disallow unused networking modules even if they happen not to bind.
+        for module in ("pbx_dundi.so", "res_hep.so", "res_hep_pjsip.so",
+                       "res_hep_rtcp.so", "res_stun_monitor.so"):
+            result = server.cli("module show like " + module)
+            require(re.search(r"(?m)^\s*0 modules loaded\s*$", result),
+                    "Unneeded network module loaded: " + module)
+        listeners = run("ip", "netns", "exec", PBX_NS, "ss", "-H", "-lntu").stdout
+        assert_startup_listeners(listeners, {PBX_IP})
         print("PASS: unprivileged PBX; only private UDP SIP listener at startup", flush=True)
 
         clients = {}
@@ -447,7 +511,10 @@ def main():
 if __name__ == "__main__":
     # Never emit exceptions containing raw CLI, config, authentication or audio.
     try:
-        main()
+        if sys.argv[1:] == ["--listener-self-test"]:
+            listener_self_test()
+        else:
+            main()
     except RuntimeError as exc:
         print("FAIL:", str(exc), file=sys.stderr)
         sys.exit(1)
