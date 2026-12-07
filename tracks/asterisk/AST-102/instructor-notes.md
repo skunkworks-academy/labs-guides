@@ -38,3 +38,7 @@ Use 15/20/20/25/15/5-point rubric from the guide. Score full/half/zero per crite
 ## Instructor release checklist
 
 Confirm patch and advisories; execute static script tests and two clean runtime passes; validate learner timing, mobile/keyboard evidence workflow, isolated network denial and teardown; obtain Academy owner approval. Keep this guide in draft until then. No public publication or provisioning is authorised by this change.
+
+## Automated runtime review
+
+See the [automated runtime acceptance contract](runtime-acceptance.md) for the PR-only synthetic integration matrix, evidence limitations and current instructor gates. CI is not learner evidence and cannot change the draft status automatically.
