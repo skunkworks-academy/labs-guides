@@ -102,5 +102,12 @@ noload => chan_ooh323.so
 noload => pbx_ael.so
 noload => pbx_lua.so
 noload => res_pjsip_config_wizard.so
+; No distributed dialling, SIP capture or NAT monitoring in the isolated lab.
+; DUNDi's installed sample configuration otherwise enables a wildcard UDP listener.
+noload => pbx_dundi.so
+noload => res_hep.so
+noload => res_hep_pjsip.so
+noload => res_hep_rtcp.so
+noload => res_stun_monitor.so
 EOF
 echo "Generated lab-only files in $out; keep credentials private. Verify network isolation before installation."
