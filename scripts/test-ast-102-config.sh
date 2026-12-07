@@ -43,7 +43,22 @@ for dir in a b; do
   for service in http manager ari; do
     grep -Fxq 'enabled=no' "$tmp/$dir/$service.conf"
   done
-  test "$(grep -Ec '^password=[0-9a-f]{48}$' "$p")" = 3
+  for module in pbx_dundi res_hep res_hep_pjsip res_hep_rtcp res_stun_monitor; do
+    grep -Fxq "noload => $module.so" "$tmp/$dir/modules.conf"
+  done
+  test "$(grep -Ec '^password=[0-9a-f]{48}
+  test "$(grep '^password=' "$p" | sort -u | wc -l)" = 3
+  test "$(wc -l < "$tmp/$dir/softphone-credentials.tsv")" = 4
+  while IFS=$'\t' read -r user password; do
+    [[ $user == username ]] && continue
+    grep -Fxq "password=$password" "$p"
+  done < "$tmp/$dir/softphone-credentials.tsv"
+done
+grep -Fxq 'bind=10.77.102.10:5060' "$tmp/a/pjsip.conf"
+grep -Fxq 'bind=192.168.70.10:5060' "$tmp/b/pjsip.conf"
+test "$(cat "$tmp/a/softphone-credentials.tsv" "$tmp/b/softphone-credentials.tsv" | tail -n +2 | grep -v '^username' | cut -f2 | sort -u | wc -l)" = 6
+echo "AST-102 static configuration tests passed (not live PBX tests)."
+ "$p")" = 3
   test "$(grep '^password=' "$p" | sort -u | wc -l)" = 3
   test "$(wc -l < "$tmp/$dir/softphone-credentials.tsv")" = 4
   while IFS=$'\t' read -r user password; do
