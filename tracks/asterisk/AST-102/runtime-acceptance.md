@@ -42,3 +42,18 @@ No green status is pre-populated in this contract. Inspect the specific workflow
 ## Running
 
 The workflow is pull_request only, restricted to same-repository branches and GitHub-hosted Ubuntu 24.04 runners. It has read-only repository permissions, no deployment steps, no secrets or persistent credentials. Do not execute the build/harness on production, a shared training host or a self-hosted runner. CI may consume existing GitHub Actions quota; no new paid service is requested.
+
+## Acceptance evidence — 7 December 2026
+
+Initial matrix: [workflow 47772070516](https://github.com/skunkworks-academy/labs-guides/actions/runs/47772070516), head `ec74fd95462916b9540e98a1d6fb6c3e94e16aa4`.
+
+| Candidate | Official archive / manifest / GitHub asset SHA-256 | Build | Isolated topology | CLI startup | Cleanup |
+|---|---|---|---|---|---|
+| 22.12.0 (both independent builds) | `f8b2ba98aac6c4ff3376bc0a2868bea6ed577ca684efb7ec739ae6e8ce6e35e2` | Pass | Pass | Fail | Pass |
+| 24.0.0 | `ece42a75bc965180007c56b03f2fd1dc8484eb84fc4cddc090db0ee5d5da1af9` | Pass | Pass | Fail | Pass |
+
+All three jobs reported PBX/client startup failure before registration or call tests. T1–T8, fault recovery and synthetic audio checks were not reached. The reported hashes are evidence from the build logs, not separately authenticated publisher signatures.
+
+Code inspection identified a concrete missing dependency: the private astdatadir lacked the installed Asterisk XML documentation needed during core and module configuration. Upstream documents [the data-directory model](https://docs.asterisk.org/Fundamentals/Directory-and-File-Structure/) and has recorded [startup failure associated with XML documentation](https://downloads.asterisk.org/pub/telephony/asterisk/old-releases/ChangeLog-20.13.0.html). The harness now stages the installed public documentation tree for each instance, tests readability and writable runtime directories as the unprivileged account, uses the specific control socket, and reports classified startup failures rather than printing raw logs. A private verbose log supports later call assertions. No change to the lab marking rubric, network boundary, or generated credentials.
+
+The omission is a plausible cause of the observed failure; the original logs did not expose the underlying Asterisk diagnostic. Successful reruns are required before attributing the entire failure to this defect. See the [upstream control-socket troubleshooting guidance](https://docs.asterisk.org/Deployment/Troubleshooting/Unable-to-connect-to-remote-Asterisk/). The runtime remains unaccepted; no production release.
