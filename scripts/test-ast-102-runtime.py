@@ -74,6 +74,13 @@ class Instance:
             (self.root / d).mkdir(parents=True, exist_ok=True)
         self.cfg = self.root / "etc/asterisk.conf"
         self.log = self.root / "log/console.log"
+        self.full_log = self.root / "log/runtime.log"
+        self.socket = self.root / "run/asterisk.ctl"
+        # astdatadir is private, but Asterisk requires the installed XML docs at startup.
+        # Copy public upstream assets only, never the host database, credentials or spool.
+        documentation = pathlib.Path("/var/lib/asterisk/documentation")
+        require((documentation / "core-en_US.xml").is_file(), "Installed core XML documentation missing")
+        shutil.copytree(documentation, self.root / "data/documentation")
         self.cfg.write_text(f"""[directories]
 astetcdir => {self.root}/etc
 astmoddir => /usr/lib/asterisk/modules
@@ -89,8 +96,11 @@ astcachedir => {self.root}/cache
 astsbindir => /usr/sbin
 [options]
 defaultlanguage = en
+verbose = 3
+[files]
+astctlpermissions = 0600
 """)
-        self.write("logger.conf", "[logfiles]\nconsole => notice,warning,error,verbose\n")
+        self.write("logger.conf", "[logfiles]\nconsole => notice,warning,error,verbose\nruntime.log => notice,warning,error,verbose(3)\n")
     def write(self, name, content):
         dest = self.root / "etc" / name
         dest.write_text(content)
@@ -101,20 +111,56 @@ defaultlanguage = en
             os.chown(path, self.uid, self.gid)
             path.chmod(0o700 if path.is_dir() else 0o600)
     def cli(self, command, check=True):
-        result = run(*namespace_cmd(self.ns, AST, "-C", str(self.cfg), "-rx", command),
+        result = run(*namespace_cmd(self.ns, AST, "-C", str(self.cfg), "-s", str(self.socket), "-rx", command),
                      check=False, timeout=40)
         if check and result.returncode:
             raise RuntimeError("Asterisk CLI failed: " + command.split()[0])
         return result.stdout
+    def startup_diagnostics(self):
+        # Report only fixed labels and metadata, never raw logs, configuration or secrets.
+        logs = self.log_text()
+        if self.log.exists():
+            logs += "\n" + self.log.read_text(errors="replace")
+        patterns = {
+            "permissions": r"permission denied|operation not permitted",
+            "documentation": r"could not open xml|documentation.*(?:missing|failed|not found)|failed to load external entity",
+            "stasis": r"stasis initialization failed|cannot update type.*stasis",
+            "database": r"database.*(?:failed|unable|error)|astdb.*(?:failed|unable|error)",
+            "module": r"error loading module|unable to load module|undefined symbol|cannot open shared object",
+            "socket": r"unable to connect|unable to bind|address already in use|control socket",
+            "configuration": r"unable to load config|unable to parse|could not create an object|error parsing",
+            "fatal": r"asterisk exiting|fatal error|segmentation fault",
+        }
+        categories = [label for label, pattern in patterns.items() if re.search(pattern, logs, re.I)]
+        print(f"STARTUP {self.root.name}: exit={self.proc.poll() if self.proc else None}; "
+              f"control_socket={self.socket.is_socket()}; "
+              f"diagnostic_categories={','.join(categories) or 'none classified'}", flush=True)
     def start(self):
         self.prepare()
+        for file in (self.cfg, self.root / "data/documentation/core-en_US.xml",
+                     pathlib.Path("/usr/lib/asterisk/modules/chan_pjsip.so")):
+            require(run(*namespace_cmd(self.ns, "test", "-r", str(file)), check=False).returncode == 0,
+                    "Required runtime file is missing or unreadable: " + file.name)
+        require(run(*namespace_cmd(self.ns, "test", "-x", AST), check=False).returncode == 0,
+                "Asterisk binary is not executable by the lab user")
+        for d in ("run", "log", "db", "spool", "cache"):
+            require(run(*namespace_cmd(self.ns, "test", "-w", str(self.root / d)), check=False).returncode == 0,
+                    "Required runtime directory is not writable: " + d)
         with self.log.open("a") as log:
-            self.proc = sp.Popen(namespace_cmd(self.ns, AST, "-C", str(self.cfg), "-f", "-vvv"),
-                                 stdout=log, stderr=sp.STDOUT, start_new_session=True)
-        eventually(lambda: self.proc.poll() is None and "Asterisk " in self.cli("core show version", False),
-                   "PBX/client startup failed")
-        eventually(lambda: bool(re.search(r"(?m)^\s*chan_pjsip\.so\s+.*\bRunning\b", self.cli("module show like chan_pjsip.so", False))),
-                   "PJSIP module unavailable")
+            self.proc = sp.Popen(namespace_cmd(self.ns, AST, "-C", str(self.cfg), "-f", "-n", "-vvv"),
+                                 stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT,
+                                 cwd=self.root, start_new_session=True)
+        def ready():
+            require(self.proc.poll() is None, "Asterisk terminated before CLI readiness")
+            return self.socket.is_socket() and bool(re.search(r"(?m)^Asterisk [0-9]", self.cli("core show version", False)))
+        try:
+            eventually(ready, "PBX/client startup failed", 45)
+            eventually(lambda: bool(re.search(r"(?m)^\s*chan_pjsip\.so\s+.*\bRunning\b", self.cli("module show like chan_pjsip.so", False))),
+                       "PJSIP module unavailable")
+        except (RuntimeError, sp.TimeoutExpired):
+            self.startup_diagnostics()
+            raise
+        print(f"PASS: {self.root.name} CLI ready and PJSIP running", flush=True)
         # No root daemon: verify the namespace's only Asterisk process identity.
         pids = run("ip", "netns", "pids", self.ns).stdout.split()
         found = False
@@ -142,7 +188,8 @@ defaultlanguage = en
                 self.proc.wait(timeout=5)
         self.proc = None
     def log_text(self):
-        return self.log.read_text(errors="replace") if self.log.exists() else ""
+        # Use one append-only stream for offsets in per-call assertions.
+        return self.full_log.read_text(errors="replace") if self.full_log.exists() else ""
     def idle(self):
         return bool(re.search(r"(?m)^\s*0 active channels\s*$", self.cli("core show channels count", False)))
 
