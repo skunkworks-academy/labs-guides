@@ -189,3 +189,7 @@ Proposed AST-103: Dial-plan Applications, Voicemail and Call Forwarding. Not yet
 - [PJSIP configuration relationships](https://docs.asterisk.org/Configuration/Channel-Drivers/SIP/Configuring-res_pjsip/PJSIP-Configuration-Sections-and-Relationships/)
 - [PJSIP authentication](https://docs.asterisk.org/Configuration/Channel-Drivers/SIP/Configuring-res_pjsip/PJSIP-Authentication/)
 - [Dial-plan matching](https://docs.asterisk.org/Configuration/Dialplan/Pattern-Matching/)
+
+## Automated runtime review
+
+See the [automated runtime acceptance contract](runtime-acceptance.md) for the PR-only synthetic integration matrix, evidence limitations and current instructor gates. CI is not learner evidence and cannot change the draft status automatically.
