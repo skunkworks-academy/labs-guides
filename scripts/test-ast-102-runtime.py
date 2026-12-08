@@ -62,10 +62,10 @@ def eventually(predicate, message, timeout=30):
     raise RuntimeError(message)
 
 def assert_startup_listeners(output, expected_ips, report=True, *,
-                             ephemeral_range=None, owner_pid=None):
+                             ephemeral_range=None, owner_pid=None, family=4):
     """Classify sockets, NOT reachable services.
 
-    Default remains SIP-only. At most two IPv4 wildcard UDP ephemeral sockets
+    Default remains SIP-only. At most two wildcard UDP ephemeral sockets across the IPv4/IPv6 views
     can be classified as protected candidates, only with verified ownership.
     The caller must independently prove that each candidate is firewalled.
     """
@@ -83,6 +83,9 @@ def assert_startup_listeners(output, expected_ips, report=True, *,
         protocol, state = fields[:2]
         address, sep, port_text = fields[4].rpartition(":")
         address = address.strip("[]")
+        wildcard = "0.0.0.0" if family == 4 else "::"
+        if address == "*":
+            address = wildcard
         if not sep or not port_text.isascii() or not port_text.isdecimal():
             unexpected.append("unparseable local endpoint")
             continue
@@ -99,7 +102,7 @@ def assert_startup_listeners(output, expected_ips, report=True, *,
             seen.add(address)
             continue
         if (owned and ephemeral_range is not None and protocol == "udp"
-                and state == "UNCONN" and address == "0.0.0.0"
+                and state == "UNCONN" and address == wildcard
                 and ephemeral_range[0] <= port <= ephemeral_range[1]
                 and port != 5060 and not 10000 <= port <= 10100):
             if port in candidates:
@@ -154,7 +157,17 @@ def listener_self_test():
         except RuntimeError:
             continue
         raise RuntimeError("Listener regression test incorrectly accepted " + name)
-    print("PASS: socket policy regression (2 classification cases, 11 rejected cases)")
+    require(assert_startup_listeners("udp UNCONN 0 0 *:45373 *:*" + owner,
+                                    set(), False, family=6, **kwargs) == {45373},
+            "IPv6 resolver candidate classification failed")
+    for output in ("udp UNCONN 0 0 [::]:5060 [::]:*" + owner,
+                   "udp UNCONN 0 0 [::1]:45373 [::]:*" + owner):
+        try:
+            assert_startup_listeners(output, set(), False, family=6, **kwargs)
+        except RuntimeError:
+            continue
+        raise RuntimeError("IPv6 policy accepted a non-candidate socket")
+    print("PASS: socket policy regression (3 classification cases, 13 rejected cases)")
 
 
 def install_pbx_firewall(ips):
@@ -205,8 +218,12 @@ def assert_udp_blocked(ns, source, destination, port, counter):
     # The firewall drop counter, not absence of a reply, is the evidence.
     before = drop_count(counter)
     run(*namespace_cmd(ns, "python3", "-c",
-                       "import socket,sys; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); "
-                       "s.bind((sys.argv[1],0)); s.sendto(b'AST102 firewall probe',(sys.argv[2],int(sys.argv[3])))",
+                       "import errno,socket,sys\n"
+                       "s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)\n"
+                       "s.bind((sys.argv[1],0))\n"
+                       "try:\n s.sendto(b'AST102 firewall probe',(sys.argv[2],int(sys.argv[3])))\n"
+                       "except OSError as exc:\n"
+                       " if exc.errno not in (errno.EPERM,errno.EACCES): raise\n",
                        source, destination, str(port)))
     eventually(lambda: drop_count(counter) > before,
                f"Firewall did not demonstrate blocking UDP destination port {port}", 3)
@@ -481,7 +498,10 @@ def main():
             run("ip", "-n", CLIENT_NS, "addr", "add", ip+"/24", "dev", "ast102-c")
         for ns in created:
             require(not run("ip", "-n", ns, "route", "show", "default").stdout.strip(), "Unexpected default route")
-            require(not run("ip", "-n", ns, "-6", "route", "show", "default").stdout.strip(), "Unexpected IPv6 route")
+            require(not run("ip", "-n", ns, "-6", "addr", "show").stdout.strip(),
+                    "Unexpected assigned IPv6 address")
+            require(not run("ip", "-n", ns, "-6", "route", "show", "table", "all").stdout.strip(),
+                    "Unexpected IPv6 route")
             require(run("ip", "-n", ns, "route", "get", "203.0.113.1", check=False).returncode != 0,
                     "Unexpected external route")
         print("PASS: isolated namespace topology; no IPv4/IPv6 default route", flush=True)
@@ -512,16 +532,21 @@ def main():
                 if pathlib.Path(f"/proc/{p}/comm").read_text().strip() == "asterisk"]
         require(len(pids) == 1 and pathlib.Path(f"/proc/{pids[0]}").stat().st_uid == uid,
                 "Unexpected PBX process ownership")
-        require(not run("ip", "netns", "exec", PBX_NS, "ss", "-H", "-6", "-lntup").stdout.strip(),
-                "Unexpected IPv6 PBX socket")
         ephemeral = tuple(map(int, run("ip", "netns", "exec", PBX_NS, "sysctl", "-n",
                                        "net.ipv4.ip_local_port_range").stdout.split()))
         require(len(ephemeral) == 2 and 1024 <= ephemeral[0] <= ephemeral[1] <= 65535,
                 "Invalid kernel ephemeral port range")
         listeners = run("ip", "netns", "exec", PBX_NS, "ss", "-H", "-4", "-lntup").stdout
-        candidates = assert_startup_listeners(listeners, {PBX_IP},
-                                              ephemeral_range=ephemeral, owner_pid=pids[0])
-        verify_protected_sockets(ips, candidates)
+        candidates4 = assert_startup_listeners(listeners, {PBX_IP},
+                                               ephemeral_range=ephemeral, owner_pid=pids[0])
+        listeners6 = run("ip", "netns", "exec", PBX_NS, "ss", "-H", "-6", "-lntup").stdout
+        candidates6 = assert_startup_listeners(listeners6, set(), family=6,
+                                               ephemeral_range=ephemeral, owner_pid=pids[0])
+        require(len(candidates4) + len(candidates6) <= 2,
+                "Unexpected combined number of wildcard ephemeral sockets")
+        # No IPv6 addresses/routes, and the inet firewall accepts IPv4 only.
+        # Probe even IPv6 candidate port numbers through IPv4 to cover dual-stack binds.
+        verify_protected_sockets(ips, candidates4 | candidates6)
         print("PASS: unprivileged PBX; private SIP and media-only firewall boundary verified", flush=True)
 
         clients = {}
