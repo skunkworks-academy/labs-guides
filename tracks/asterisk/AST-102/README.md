@@ -91,7 +91,7 @@ for f in pjsip.conf extensions.conf rtp.conf http.conf manager.conf ari.conf mod
 done
 ~~~
 
-The generator defines one private UDP transport and three endpoint/auth/AoR objects, with digest authentication, one contact per AoR, ulaw and direct_media=no. The endpoint and AoR deliberately share a numeric section name but have different object types. Each endpoint references its own auth object, with a unique generated password. No outbound registration or trunk is created. The dial plan has explicit internal routes, a 20-second Dial timeout, status logging and an unassigned four-digit rejection. The management interfaces are disabled. The generated module configuration also excludes DUNDi distributed dialling, HEP capture and external STUN monitoring. At idle, the only permitted IP socket listener is the explicitly configured private SIP UDP 5060 binding; investigate and remove unexpected listeners rather than opening additional ports. Active RTP/RTCP media is confined to the assigned lab media range and network boundary. Inspect the files and explain the mapping before startup.
+The generator defines one private UDP transport and three endpoint/auth/AoR objects, with digest authentication, one contact per AoR, ulaw and direct_media=no. The endpoint and AoR deliberately share a numeric section name but have different object types. Each endpoint references its own auth object, with a unique generated password. No outbound registration or trunk is created. The dial plan has explicit internal routes, a 20-second Dial timeout, status logging and an unassigned four-digit rejection. The management interfaces are disabled. The generated module configuration also excludes DUNDi distributed dialling, HEP capture and external STUN monitoring. At idle, the only permitted reachable service is the explicitly configured private SIP UDP 5060 binding. PJPROJECT may allocate internal DNS-client wildcard UDP sockets on changing ephemeral ports; do not expose them. Verify their identity and prove the host/network default-deny policy blocks traffic to those sockets from each assigned client. Unclassified sockets, unexpected services, or failed denial tests block acceptance. Active RTP/RTCP media is confined to the assigned lab media range and network boundary. Inspect the files and explain the mapping before startup.
 
 ~~~ini
 ; Dial-plan illustration (complete config produced by generator)
@@ -120,7 +120,7 @@ sudo -u asterisk /usr/sbin/asterisk -rx 'dialplan show internal'
 sudo ss -luntp
 ~~~
 
-Check that the expected module, transport, three endpoints and internal routes exist, and that there is no unauthorised listener or external reachability. Stop if configuration errors or unexpected listeners are present. Transport bind changes require a full stop/start; for ordinary endpoint changes use pjsip reload and for dial-plan changes use dialplan reload, then recheck.
+Check that the expected module, transport, three endpoints and internal routes exist and that there is no unauthorised service reachability. Inspect socket ownership, classify any additional sockets and prove denial using firewall evidence. Stop for unknown sockets, unexpected reachable services, failed denial tests or configuration errors. Transport bind changes require a full stop/start; for ordinary endpoint changes use pjsip reload and for dial-plan changes use dialplan reload, then recheck.
 
 ## Task 4 — Register and test
 
