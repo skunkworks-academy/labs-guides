@@ -39,7 +39,7 @@ sudo apt-get update -q
 sudo apt-get install -y --no-install-recommends build-essential pkg-config \
   libedit-dev libjansson-dev libsqlite3-dev libxml2-dev uuid-dev libssl-dev \
   libncurses-dev libcurl4-openssl-dev libspeexdsp-dev libnewt-dev liburiparser-dev \
-  libcap-dev iproute2 openssl python3 ca-certificates
+  libcap-dev iproute2 nftables openssl python3 ca-certificates
 tar -xzf "$archive"
 cd "asterisk-$version"
 ./configure --prefix=/usr --sysconfdir=/etc --localstatedir=/var \
