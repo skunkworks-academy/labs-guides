@@ -5,6 +5,7 @@ Requires the exact upstream build already installed on a disposable hosted runne
 """
 import csv
 import ipaddress
+import json
 import math
 import os
 import pathlib
@@ -60,10 +61,17 @@ def eventually(predicate, message, timeout=30):
         time.sleep(0.5)
     raise RuntimeError(message)
 
-def assert_startup_listeners(output, expected_ips, report=True):
-    """Fail closed on any idle listener except the configured private SIP bindings."""
+def assert_startup_listeners(output, expected_ips, report=True, *,
+                             ephemeral_range=None, owner_pid=None):
+    """Classify sockets, NOT reachable services.
+
+    Default remains SIP-only. At most two IPv4 wildcard UDP ephemeral sockets
+    can be classified as protected candidates, only with verified ownership.
+    The caller must independently prove that each candidate is firewalled.
+    """
     expected = set(expected_ips)
     seen = set()
+    candidates = set()
     unexpected = []
     for line in output.splitlines():
         if not line.strip():
@@ -73,18 +81,31 @@ def assert_startup_listeners(output, expected_ips, report=True):
             unexpected.append("unparseable socket row")
             continue
         protocol, state = fields[:2]
-        endpoint = fields[4]
-        address, sep, port_text = endpoint.rpartition(":")
+        address, sep, port_text = fields[4].rpartition(":")
         address = address.strip("[]")
         if not sep or not port_text.isascii() or not port_text.isdecimal():
             unexpected.append("unparseable local endpoint")
             continue
         port = int(port_text)
+        owners = re.findall(r'\("([^"]+)",pid=(\d+),fd=\d+\)', line)
+        owned = (owner_pid is not None and bool(owners) and
+                 set(owners) == {("asterisk", str(owner_pid))})
+        if owner_pid is not None and not owned:
+            unexpected.append("socket ownership mismatch")
+            continue
         if protocol == "udp" and state == "UNCONN" and address in expected and port == 5060:
+            if address in seen:
+                unexpected.append("duplicate SIP binding")
             seen.add(address)
             continue
-        # Report only protocol, address class and numeric local port. No raw output,
-        # process metadata, remote addresses, call details, or credentials.
+        if (owned and ephemeral_range is not None and protocol == "udp"
+                and state == "UNCONN" and address == "0.0.0.0"
+                and ephemeral_range[0] <= port <= ephemeral_range[1]
+                and port != 5060 and not 10000 <= port <= 10100):
+            if port in candidates:
+                unexpected.append("duplicate ephemeral binding")
+            candidates.add(port)
+            continue
         try:
             ip = ipaddress.ip_address(address)
             scope = ("wildcard" if ip.is_unspecified else "loopback" if ip.is_loopback
@@ -93,33 +114,112 @@ def assert_startup_listeners(output, expected_ips, report=True):
             scope = "wildcard" if address == "*" else "unclassified"
         proto = protocol if protocol in ("udp", "tcp") else "other"
         unexpected.append(f"{proto}/{scope}/{port}")
-    if report:
-        print("IDLE LISTENERS: expected SIP bindings observed="
-              f"{len(seen)}/{len(expected)}; unexpected="
-              f"{', '.join(unexpected) or 'none'}", flush=True)
     require(not unexpected, "Unexpected PBX listener(s): " + ", ".join(unexpected))
     require(seen == expected, "Private SIP transport missing")
+    require(len(candidates) <= 2, "Unexpected number of wildcard ephemeral sockets")
+    if report:
+        print(f"IDLE SOCKETS: SIP bindings={len(seen)}/{len(expected)}; "
+              f"ephemeral candidates={sorted(candidates)} (deny tests required)", flush=True)
+    return candidates
+
 
 def listener_self_test():
     ip = "10.77.102.10"
     valid = f"udp UNCONN 0 0 {ip}:5060 0.0.0.0:*"
     assert_startup_listeners(valid, {ip}, False)
+    owner = ' users:(("asterisk",pid=123,fd=9))'
+    sip = valid + owner
+    candidate = lambda port: f"udp UNCONN 0 0 0.0.0.0:{port} 0.0.0.0:*" + owner
+    kwargs = {"ephemeral_range": (32768, 60999), "owner_pid": 123}
+    require(assert_startup_listeners(sip + "\n" + candidate(51192) + "\n" + candidate(53415),
+                                    {ip}, False, **kwargs) == {51192, 53415},
+            "Protected candidates were not classified correctly")
     cases = {
-        "DUNDi wildcard": valid + "\nudp UNCONN 0 0 0.0.0.0:4520 0.0.0.0:*",
-        "wildcard SIP": "udp UNCONN 0 0 0.0.0.0:5060 0.0.0.0:*",
-        "TCP SIP": valid + f"\ntcp LISTEN 0 128 {ip}:5060 0.0.0.0:*",
-        "IPv6": valid + "\nudp UNCONN 0 0 [::]:5060 [::]:*",
-        "extra UDP port": valid + f"\nudp UNCONN 0 0 {ip}:10000 0.0.0.0:*",
-        "malformed": valid + "\ninvalid socket record",
+        "DUNDi wildcard": sip + "\n" + candidate(4520),
+        "wildcard SIP": candidate(5060),
+        "TCP SIP": sip + f"\ntcp LISTEN 0 128 {ip}:5060 0.0.0.0:*" + owner,
+        "IPv6": sip + "\nudp UNCONN 0 0 [::]:5060 [::]:*" + owner,
+        "idle RTP": sip + f"\nudp UNCONN 0 0 {ip}:10000 0.0.0.0:*" + owner,
+        "malformed": sip + "\ninvalid socket record",
         "missing": "",
+        "wrong owner": sip + "\n" + candidate(51192).replace("pid=123", "pid=456"),
+        "too many ephemeral sockets": sip + "\n" + "\n".join(candidate(p) for p in (51192, 53415, 43656)),
+        "no ephemeral classification without owner": valid + "\n" + candidate(51192),
+        "duplicate SIP": sip + "\n" + sip,
     }
     for name, output in cases.items():
         try:
-            assert_startup_listeners(output, {ip}, False)
+            options = {} if name == "no ephemeral classification without owner" else kwargs
+            assert_startup_listeners(output, {ip}, False, **options)
         except RuntimeError:
             continue
         raise RuntimeError("Listener regression test incorrectly accepted " + name)
-    print("PASS: idle listener policy regression (1 allowed, 7 rejected cases)")
+    print("PASS: socket policy regression (2 classification cases, 11 rejected cases)")
+
+
+def install_pbx_firewall(ips):
+    """Install a namespace-local default-deny policy before starting Asterisk."""
+    clients = ", ".join(ips[ext] for ext in ACCOUNTS)
+    media = "\n".join(
+        f"ip saddr {PBX_IP} ip daddr {ips[ext]} udp dport {11000+200*i}-{11100+200*i} accept"
+        for i, ext in enumerate(ACCOUNTS))
+    rules = f"""table inet ast102_ci {{
+        counter denied_input {{ }}
+        counter denied_output {{ }}
+        chain input {{
+            type filter hook input priority 0; policy drop;
+            ip saddr {{ {clients} }} ip daddr {PBX_IP} udp dport 5060 accept
+            ip saddr {{ {clients} }} ip daddr {PBX_IP} udp dport 10000-10100 accept
+            counter name denied_input drop
+        }}
+        chain output {{
+            type filter hook output priority 0; policy drop;
+            ip saddr {PBX_IP} ip daddr {{ {clients} }} udp dport 5060 accept
+            {media}
+            counter name denied_output drop
+        }}
+    }}"""
+    # Only the PBX namespace is modified; never modify host firewall rules.
+    result = sp.run(("ip", "netns", "exec", PBX_NS, "nft", "-f", "-"),
+                    input=rules, text=True, stdout=sp.PIPE, stderr=sp.STDOUT, timeout=20)
+    require(result.returncode == 0, "Unable to install namespace-local default-deny firewall")
+    for chain in ("input", "output"):
+        data = json.loads(run("ip", "netns", "exec", PBX_NS, "nft", "-j", "list",
+                              "chain", "inet", "ast102_ci", chain).stdout)
+        definitions = [x["chain"] for x in data["nftables"] if "chain" in x]
+        require(len(definitions) == 1 and definitions[0]["policy"] == "drop"
+                and definitions[0]["hook"] == chain, "Firewall chain is not default-deny")
+    print("PASS: namespace-local default-deny ingress and egress policy installed", flush=True)
+
+
+def drop_count(name):
+    data = json.loads(run("ip", "netns", "exec", PBX_NS, "nft", "-j", "list",
+                          "counter", "inet", "ast102_ci", name).stdout)
+    values = [x["counter"]["packets"] for x in data["nftables"] if "counter" in x]
+    require(len(values) == 1, "Firewall drop counter missing")
+    return values[0]
+
+
+def assert_udp_blocked(ns, source, destination, port, counter):
+    # Send exactly one synthetic UDP datagram before any clients start.
+    # The firewall drop counter, not absence of a reply, is the evidence.
+    before = drop_count(counter)
+    run(*namespace_cmd(ns, "python3", "-c",
+                       "import socket,sys; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); "
+                       "s.bind((sys.argv[1],0)); s.sendto(b'AST102 firewall probe',(sys.argv[2],int(sys.argv[3])))",
+                       source, destination, str(port)))
+    eventually(lambda: drop_count(counter) > before,
+               f"Firewall did not demonstrate blocking UDP destination port {port}", 3)
+
+
+def verify_protected_sockets(ips, candidates):
+    for ext in ACCOUNTS:
+        for port in sorted({4520, 5038, 8088, 53} | candidates):
+            assert_udp_blocked(CLIENT_NS, ips[ext], PBX_IP, port, "denied_input")
+    assert_udp_blocked(PBX_NS, PBX_IP, ips["1000"], 53, "denied_output")
+    print(f"PASS: all three clients blocked from each of {len({4520, 5038, 8088, 53} | candidates)} "
+          "unapproved UDP ports; PBX DNS egress blocked", flush=True)
+
 
 def namespace_cmd(ns, *args):
     return ("ip", "netns", "exec", ns, "runuser", "-u", USER, "--", *args)
@@ -385,6 +485,7 @@ def main():
             require(run("ip", "-n", ns, "route", "get", "203.0.113.1", check=False).returncode != 0,
                     "Unexpected external route")
         print("PASS: isolated namespace topology; no IPv4/IPv6 default route", flush=True)
+        install_pbx_firewall(ips)
 
         generated = root / "generated"
         run("bash", str(ROOT / "tracks/asterisk/AST-102/generate-config.sh"), PBX_IP, str(generated))
@@ -407,9 +508,21 @@ def main():
             result = server.cli("module show like " + module)
             require(re.search(r"(?m)^\s*0 modules loaded\s*$", result),
                     "Unneeded network module loaded: " + module)
-        listeners = run("ip", "netns", "exec", PBX_NS, "ss", "-H", "-lntu").stdout
-        assert_startup_listeners(listeners, {PBX_IP})
-        print("PASS: unprivileged PBX; only private UDP SIP listener at startup", flush=True)
+        pids = [int(p) for p in run("ip", "netns", "pids", PBX_NS).stdout.split()
+                if pathlib.Path(f"/proc/{p}/comm").read_text().strip() == "asterisk"]
+        require(len(pids) == 1 and pathlib.Path(f"/proc/{pids[0]}").stat().st_uid == uid,
+                "Unexpected PBX process ownership")
+        require(not run("ip", "netns", "exec", PBX_NS, "ss", "-H", "-6", "-lntup").stdout.strip(),
+                "Unexpected IPv6 PBX socket")
+        ephemeral = tuple(map(int, run("ip", "netns", "exec", PBX_NS, "sysctl", "-n",
+                                       "net.ipv4.ip_local_port_range").stdout.split()))
+        require(len(ephemeral) == 2 and 1024 <= ephemeral[0] <= ephemeral[1] <= 65535,
+                "Invalid kernel ephemeral port range")
+        listeners = run("ip", "netns", "exec", PBX_NS, "ss", "-H", "-4", "-lntup").stdout
+        candidates = assert_startup_listeners(listeners, {PBX_IP},
+                                              ephemeral_range=ephemeral, owner_pid=pids[0])
+        verify_protected_sockets(ips, candidates)
+        print("PASS: unprivileged PBX; private SIP and media-only firewall boundary verified", flush=True)
 
         clients = {}
         def start_client(ext, password):
