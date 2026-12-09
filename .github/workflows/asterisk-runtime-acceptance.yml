@@ -1,0 +1,50 @@
+name: Asterisk isolated runtime acceptance
+on:
+  pull_request:
+    paths:
+      - 'tracks/asterisk/AST-102/**'
+      - 'scripts/build-ast-102-runtime.sh'
+      - 'scripts/test-ast-102-runtime.py'
+      - '.github/workflows/asterisk-runtime-acceptance.yml'
+permissions:
+  contents: read
+concurrency:
+  group: asterisk-runtime-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  runtime:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - version: '22.12.0'
+            attempt: baseline-a
+          - version: '22.12.0'
+            attempt: baseline-b
+          - version: '24.0.0'
+            attempt: compatibility
+    name: Runtime ${{ matrix.version }} / ${{ matrix.attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Syntax and generator checks
+        run: |
+          bash -n scripts/build-ast-102-runtime.sh
+          python3 -m py_compile scripts/test-ast-102-runtime.py
+          python3 scripts/test-ast-102-runtime.py --listener-self-test
+          bash scripts/test-ast-102-config.sh
+      - name: Verify exact upstream release and build
+        env:
+          ASTERISK_VERSION: ${{ matrix.version }}
+        run: bash scripts/build-ast-102-runtime.sh "$ASTERISK_VERSION"
+      - name: Exercise isolated synthetic PBX
+        env:
+          ASTERISK_VERSION: ${{ matrix.version }}
+        run: |
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin ast102-ci
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 scripts/test-ast-102-runtime.py "$ASTERISK_VERSION"

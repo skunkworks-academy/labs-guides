@@ -1,0 +1,24 @@
+name: Asterisk lab validation
+on:
+  pull_request:
+    paths:
+      - 'tracks/asterisk/**'
+      - 'scripts/validate-guides.mjs'
+      - 'scripts/test-ast-102-config.sh'
+      - 'README.md'
+      - '.github/workflows/asterisk-lab-validation.yml'
+permissions:
+  contents: read
+jobs:
+  static-checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node scripts/validate-guides.mjs
+      - run: bash scripts/test-ast-102-config.sh
